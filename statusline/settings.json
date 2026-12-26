@@ -1,0 +1,9 @@
+{
+  "name": "Traveler",
+  "plan": "",
+  "portrait": "text",
+  "focus": true,
+  "read_sessions": true,
+  "focus_minutes": 25,
+  "break_minutes": 5
+}

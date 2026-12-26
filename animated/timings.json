@@ -1,0 +1,54 @@
+{
+  "01-Wink": {
+    "frames": 15,
+    "durationMs": 5340
+  },
+  "02-Sunshine": {
+    "frames": 14,
+    "durationMs": 4870
+  },
+  "03-Oops": {
+    "frames": 13,
+    "durationMs": 4890
+  },
+  "04-Joy": {
+    "frames": 15,
+    "durationMs": 5370
+  },
+  "09-Sleepy": {
+    "frames": 14,
+    "durationMs": 6390
+  },
+  "10-Serious": {
+    "frames": 15,
+    "durationMs": 4930
+  },
+  "11-Shy": {
+    "frames": 14,
+    "durationMs": 4930
+  },
+  "12-Proud": {
+    "frames": 15,
+    "durationMs": 4840
+  },
+  "13-Puzzled": {
+    "frames": 13,
+    "durationMs": 4880
+  },
+  "05-Hisui": {
+    "frames": 11,
+    "durationMs": 5820
+  },
+  "06-Hisui-Blush": {
+    "frames": 11,
+    "durationMs": 4560
+  },
+  "07-Akiha": {
+    "frames": 11,
+    "durationMs": 4900
+  },
+  "08-Akiha-Soft": {
+    "frames": 11,
+    "durationMs": 4490
+  }
+}

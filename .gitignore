@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.DS_Store
+Thumbs.db
+font/animation_tiles.json
+**/weekly-usage.json
+**/focus-state.json
+**/config.toml
+**/install.json
+**/backups/
+*.zip

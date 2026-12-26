@@ -1,0 +1,31 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Test the provider with synthetic events
+        run: python -I -B -X utf8 -m unittest discover -s statusline
+      - name: Test installation, upgrade and removal in temporary homes
+        run: python -I -B -X utf8 -m unittest discover -s tests
+      - name: Render the portable preview
+        run: python -I -B -X utf8 preview.py
