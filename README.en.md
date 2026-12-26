@@ -1,4 +1,4 @@
-# Tohno for Codex CLI
+# Tohno for Codex CLI & Antigravity CLI
 
 [中文](README.md) · [Download](https://github.com/ComistryMo/tohno-codex/releases/latest)
 
@@ -6,7 +6,7 @@ A three-row status line with animated portraits of Kohaku, Hisui and Akiha from 
 
 ![Animated portraits](preview/trio.gif)
 
-## Install
+## Install for Codex CLI
 
 Use Python 3.9+ and a Codex CLI version that supports MCP status line providers. The integration was verified with Codex CLI 0.180.0. No pip dependencies are needed.
 
@@ -21,6 +21,24 @@ Use `/statusline` to switch between rotation, task-dependent expressions and fix
 
 ![Universal character mode](preview/text.png)
 
+## Install for Google Antigravity CLI (agy)
+
+The same ZIP includes a separate installer for [Antigravity CLI statusLine](https://antigravity.google/docs/cli/statusline/), tested with agy 1.6.4. No Codex installation is required. Run the first command in the extracted directory, then reopen agy. The remaining commands are optional. On Windows replace `python3` with `py -3`.
+
+```sh
+python3 install_agy.py
+python3 install_agy.py --check
+python3 install_agy.py --name "Mika" --character house
+python3 install_agy.py --portrait font
+python3 install_agy.py --uninstall
+```
+
+![Antigravity terminal with sample data](preview/agy.png)
+
+Use `--character` with `house`, `hisui`, `blush`, `akiha`, `soft`, `kohaku` or one of Kohaku's nine poses. The installer changes only the top-level `statusLine` in `~/.gemini/antigravity-cli/settings.json`. Use `--agy-home` to override the location. Runtime files, settings and backups live in `statuslines/tohno/` under that directory. Keep backups private.
+
+The CLI runs a short-lived command on state updates. Idle portraits and timers can pause between updates. An independent 25/5 clock restarts after a five-minute gap. Use `--no-focus` to turn it off, or `--focus-file PATH` to follow a compatible external focus-state file. The installer does not change the Codex provider or install any background process. Only numeric readings and truncated session ID hashes are cached. The command ignores the email and transcript path. Weekly quota readings are separated by model group. Speeds and usage deltas are estimates from observed updates.
+
 ## Optional color font
 
 The default uses ordinary Unicode characters. For the detailed portraits, install [Tohno Zed 6](font/TohnoZed6.ttf) on the machine displaying your terminal. Keep your existing monospace font for text. See the [VS Code and Zed settings](README.md#彩色头像). In a remote shell or WSL, install the Python provider on the machine running Codex. Editor chat panels and non-interactive commands use separate interfaces.
@@ -29,11 +47,11 @@ The default uses ordinary Unicode characters. For the detailed portraits, instal
 python3 preview.py --font --animate
 ```
 
-If the preview renders correctly, run `python3 install.py --portrait font`, then restart Codex. If the terminal shows boxes or unrelated symbols, restore its font settings and use `python3 install.py --portrait text`. The CLI normally refreshes around once per second. Open `index.html` after extracting the ZIP to see all 13 GIFs at full speed.
+If the preview renders correctly, run `python3 install.py --portrait font`, then restart Codex. For agy, use `install_agy.py` instead of `install.py`. If the terminal shows boxes or unrelated symbols, restore its font settings and use `python3 install.py --portrait text`. The CLI normally refreshes around once per second. Open `index.html` after extracting the ZIP to see all 13 GIFs at full speed.
 
 ![Optional font mode](preview/terminal.png)
 
-## Preferences and removal
+## Codex preferences and removal
 
 Run any of the commands below independently. Unspecified settings are preserved. The name and plan are display labels. Restart the CLI after changes.
 

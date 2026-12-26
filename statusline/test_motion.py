@@ -38,7 +38,7 @@ class Motion(unittest.TestCase):
         _,text=self.show()
         self.assertNotIn('tok/s',text)
         self.assertIn('缓存命中 26.7%',text)
-        self.assertIn("采集中",text)
+        self.assertIn("已采 1/3 点",text)
         del self.thread['usage']['total']['cache_read_input_tokens']
         self.assertNotIn('缓存命中',self.show(1)[1])
     def test_forecast_active_speed_and_idle_label(self):

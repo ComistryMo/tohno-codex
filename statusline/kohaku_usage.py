@@ -14,6 +14,7 @@ BUCKET = 15 * 60
 MIN_SPAN = 2 * 3600
 MIN_DELTA = 2  # percentage points, not a fraction of the remainder
 MAX_POINTS = WEEK // BUCKET + 2
+RESET_SKEW = 5  # The server occasionally rounds the same deadline differently.
 _DEFAULT = object()
 
 
@@ -37,6 +38,10 @@ def _point(window, now):
     if not now < reset <= now + WEEK or reset != int(reset):
         return None
     return int(reset), int(now), min(100, used)
+
+
+def _same_window(a, b):
+    return a is not None and b is not None and abs(a - b) <= RESET_SKEW
 
 
 def _append(points, stamp, used):
@@ -115,6 +120,12 @@ class WeeklyUsage:
         self._disk_reset = 0
         self._save_after = 0
         self._next_scan = 0
+        self._observed = None
+        self._event_deadlines = set()
+        self._verified = False
+        self._refund = 0
+        self._refund_pending = False
+        self._reported_at = 0
 
     def observe(self, msg):
         """Collect only numbers already parsed by the caller's incremental reader."""
@@ -134,9 +145,30 @@ class WeeklyUsage:
             obs = _point(limits.get(k), stamp)
             if obs:
                 reset, stamp, used = obs
-                if self._event_reset != reset:
+                if not _same_window(self._event_reset, reset):
+                    if self._event_reset is not None and reset < self._event_reset:
+                        return
                     self._event_reset = reset
                     self._events.clear()
+                    self._observed = None
+                    self._event_deadlines.clear()
+                    self._verified = False
+                    self._refund = 0
+                    self._refund_pending = False
+                if self._observed is not None:
+                    previous_t, previous_pct = self._observed
+                    if stamp < previous_t or (stamp == previous_t and used < previous_pct):
+                        return
+                    if used < previous_pct:
+                        if previous_pct - used <= 1:
+                            return  # A one-point wobble is common during streaming.
+                        # A new lower measurement in the same chronological event
+                        # stream, unlike a stale snapshot from a different source.
+                        self._refund = stamp
+                        self._refund_pending = True
+                        self._events.clear()
+                self._observed = (stamp, used)
+                self._event_deadlines.add(reset)
                 _append(self._events, stamp, used)
                 return
 
@@ -145,40 +177,76 @@ class WeeklyUsage:
         if not sample:
             return None
         reset, stamp, used = sample
-        if self._reset != reset:
+        if not _same_window(self._reset, reset):
+            if self._reset is not None and reset < self._reset:
+                return None  # Do not revert to an old session's previous window.
             self._reset = reset
             self._points.clear()
             self._last = self._last_save = None
             self._next_scan = 0
             self._save_after = 0
+            self._reported_at = 0
+        if stamp < self._reported_at:
+            return None
+        self._reported_at = stamp
+        reset = self._reset
         incoming = []
-        if self._event_reset == reset and self._events:
+        # A shifted replay is not enough by itself to establish a new
+        # window. Require a common deadline or matching usage once, then
+        # tolerate the bounded timestamp skew for this entire window.
+        same = _same_window(self._event_reset, reset)
+        if same and (sample[0] in self._event_deadlines or reset in self._event_deadlines
+                     or (self._observed and self._observed[1] == used)):
+            self._verified = True
+        matches = same and self._verified
+        if matches and self._events:
             incoming, self._events = self._events, []
 
         # Never persist test clocks, arbitrarily supplied snapshots, or old windows
         # in the real user's cache. A matching live event must exist for this thread.
         disk = self.path is not None and (not self._production or
-               (self._event_reset == reset and abs(time.time() - now) <= 120))
-        if disk and reset < self._disk_reset:
+               (matches and abs(time.time() - now) <= 120))
+        if disk and reset + RESET_SKEW < self._disk_reset:
             disk = False
-        if disk and (stamp >= self._next_scan or self._last != used):
+        dirty = self._points != self._last_save and stamp >= self._save_after
+        if disk and (stamp >= self._next_scan or self._last != used or incoming or dirty):
             saved_reset, saved = _read_file(self.path)
             self._next_scan = stamp + BUCKET
-            if saved_reset and reset < saved_reset <= stamp + WEEK:
+            if saved_reset and reset + RESET_SKEW < saved_reset <= stamp + WEEK:
                 self._disk_reset = saved_reset
                 disk = False
-            elif reset == saved_reset:
-                incoming.extend(saved)
-                self._last_save = saved
+            elif _same_window(reset, saved_reset):
+                if saved and saved[-1][0] > stamp:
+                    disk = False  # Never replace a newer cache with a partial replay.
+                else:
+                    reset = self._reset = saved_reset
+                    incoming.extend(saved)
+                    self._last_save = saved
 
         if incoming:
             merged = []
+            cutoff = max(reset - WEEK, self._refund if matches and self._refund <= stamp else 0)
             for t, val in sorted(self._points + incoming):
-                if t <= stamp:
+                # Cached, replayed and live sources have different update lags.
+                # A lower reading between higher points is not a credit refund.
+                if cutoff <= t <= stamp and (not merged or val >= merged[-1][1]):
                     _append(merged, t, val)
             self._points = merged
+        if matches and self._refund_pending and self._refund <= stamp:
+            # The UI may briefly keep reporting the pre-refund balance.
+            if used <= self._observed[1]:
+                self._refund_pending = False
+            elif self._points:
+                used = self._points[-1][1]
+        if self._points and used < self._points[-1][1]:
+            peak = self._points[-1][1]
+            # While a transcript is available, use it to confirm a refund.
+            # In live-only mode, accept a significant drop after this source
+            # has caught up. A newly opened stale view must not clear the cache.
+            if matches or peak - used <= 1 or self._last is None or self._last < peak:
+                used = peak
         _append(self._points, stamp, used)
-        self._last = used
+        self._last = sample[2]
         if disk and self._points != self._last_save and (stamp >= self._save_after or
                 (self._last_save and self._last_save[-1][1] > used)):
             self._save_after = stamp + 60
@@ -203,6 +271,21 @@ class WeeklyUsage:
         seconds = (100-used) / rate
         return {"per_day": rate * DAY, "span": span,
                 "seconds_left": seconds if seconds < reset - now else None}
+
+    def pending_label(self):
+        """Explain the first unmet forecast requirement without extrapolating."""
+        rows = self._points
+        if rows and self._reported_at - rows[-1][0] > DAY:
+            return "待新读数"
+        if len(rows) < 3:
+            return f"已采 {len(rows)}/3 点"
+        span = rows[-1][0] - rows[0][0]
+        if span < MIN_SPAN:
+            return f"样本 {span // 60}/{MIN_SPAN // 60}分"
+        delta = rows[-1][1] - rows[0][1]
+        if delta < MIN_DELTA:
+            return f"待增 {MIN_DELTA - delta:.2g}%"
+        return "待新读数"
 
 
 def forecast_label(forecast):

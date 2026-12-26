@@ -11,3 +11,7 @@ font/animation_tiles.json
 **/install.json
 **/backups/
 *.zip
+**/agy-weekly-*.json
+**/agy-observations.json
+**/agy-observations.lock
+**/install-agy.json

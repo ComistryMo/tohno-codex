@@ -689,7 +689,7 @@ def build(state, now, use_font=USE_FONT, uri=URI):
         if reset and now < reset <= now + 604800:
             forecast = counter.quota.estimate(w, now)
             risk = forecast and forecast["seconds_left"] is not None
-            top.append(group(span("周额度 ", SUB), span(forecast_label(forecast),
+            top.append(group(span("周额度 ", SUB), span(forecast_label(forecast) if forecast else counter.quota.pending_label(),
                                   AMBER if risk else (MINT if forecast else SUB))))
     else:
         bottom.append(group(span("周剩余 ", SUB), span("—", FAINT)))

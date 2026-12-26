@@ -104,6 +104,71 @@ class QuotaTests(unittest.TestCase):
         v.observe(event(43,START+24000))
         self.assertIsNotNone(v.estimate(window(25),START+7200))
 
+    def test_four_hour_replay_with_skew_and_ui_lag(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "usage.json"
+            u = Usage(path)
+            for i in range(847):
+                u.observe(event(2 + i * 34 // 846, START + i * 17, RESET + (i == 650)))
+            end = START + 846 * 17
+            for i, drift in enumerate((0, -2, 1, 5, 0)):
+                result = u.estimate(window(35, RESET + drift), end + i * 60)
+                self.assertEqual(result["span"], end - START)
+                self.assertAlmostEqual(result["per_day"], 34 * M["DAY"] / (end - START))
+            self.assertEqual(u._points[-1], (end, 36))
+            reset, rows = json.loads(path.read_bytes())
+            self.assertEqual(rows[0], [START, 2])
+            self.assertEqual(rows[-1], [end, 36])
+            self.assertEqual(reset, RESET)
+
+    def test_stale_session_cannot_erase_newer_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "usage.json"
+            u, other = Usage(path), Usage(path)
+            for i, value in enumerate((2, 14, 26)):
+                u.estimate(window(value), START + i * 4000)
+            saved = json.loads(path.read_bytes())[1]
+            other.observe(event(7, START + 3300))
+            other.observe(event(8, START + 7200))
+            other.observe(event(50, START - 7000, RESET - 5555))
+            for i in range(3):
+                self.assertIsNotNone(other.estimate(window(8), START + 9000 + 120 * i))
+            merged = json.loads(path.read_bytes())[1]
+            self.assertTrue(all(row in merged for row in saved))
+            self.assertIn([START + 3300, 7], merged)
+            self.assertIsNotNone(u.estimate(window(30), START + 10000))
+            other.observe(event(29, START + 9900))
+            self.assertIsNotNone(other.estimate(window(28), START + 10010))
+            self.assertEqual(other._points[-1], (START + 10000, 30))
+
+    def test_credits_and_stale_pre_refund_display(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "usage.json"
+            u = Usage(path)
+            for i, value in enumerate((3, 15, 31)):
+                u.observe(event(value, START + i * 4000))
+            self.assertIsNotNone(u.estimate(window(31), START + 8100))
+            u.observe(event(6, START + 8400))
+            self.assertIsNone(u.estimate(window(31), START + 8401))
+            self.assertEqual(u._points, [(START + 8400, 6)])
+            self.assertEqual(json.loads(path.read_bytes())[1], [[START + 8400, 6]])
+            self.assertIsNone(u.estimate(window(6), START + 8600))
+            self.assertEqual(u.pending_label(), "已采 1/3 点")
+            for i, val in enumerate((8, 11)):
+                u.observe(event(val, START + 12000 + i * 3600))
+            self.assertIsNotNone(u.estimate(window(11), START + 15601))
+
+    def test_pending_labels_and_no_fake_span(self):
+        u = Usage(None)
+        self.assertEqual(u.pending_label(), "已采 0/3 点")
+        for i in range(3):
+            u.estimate(window(i + 1), START + i * 1800)
+        self.assertEqual(u.pending_label(), "样本 60/120分")
+        self.assertIsNone(u.estimate(window(2), START + 7200))
+        self.assertEqual(u.pending_label(), "样本 60/120分")
+        self.assertIsNone(u.estimate(window(3), START + 93000))
+        self.assertEqual(u.pending_label(), "待新读数")
+
     def test_numeric_sparse_store_and_cross_process_reload(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "quota.json"
