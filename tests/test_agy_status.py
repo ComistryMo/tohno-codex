@@ -1,6 +1,6 @@
 """Render realistic Antigravity snapshots in an isolated cache directory."""
 import copy
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -23,7 +23,7 @@ EXAMPLE = dict(
                         current_usage=dict(input_tokens=100, cache_read_input_tokens=900)),
     quota={'gemini-weekly': dict(remaining_fraction=.82, reset_in_seconds=259200),
            '3p-weekly': dict(remaining_fraction=.47, reset_in_seconds=432000),
-           'gemini-5h': dict(remaining_fraction=.13)},
+           'gemini-5h': dict(remaining_fraction=.13, reset_in_seconds=3900)},
     email='do-not-display@example.org', transcript_path='/private/transcript',
     vcs={'branch':'secret-branch'}, subagents=[dict(status='running'),dict(status='completed')],
     task_count=2, artifact_count=3,
@@ -46,21 +46,22 @@ class AgYTest(unittest.TestCase):
             self.assertLessEqual(agy['width'](row), self.event.get('terminal_width', 120))
         return agy['SGR'].sub('', result)
 
-    def test_current_plan_and_week_only(self):
+    def test_current_plan_and_dual_quotas(self):
         text = self.output()
         for part in ('Mika · Pro', 'Gemini Neon xhigh', '翡翠', '32% / 1M', '周剩余',
-                     '82%', '42K', '2K', '总计 44K', '助手完成 1/2', '本次缓存占比 90.0%'):
+                     '5h剩余', '13%', '82%', '1h05m重置', '42K', '2K', '总计 44K', '助手完成 1/2', '本次缓存占比 90.0%'):
             self.assertIn(part, text)
-        for forbidden in ('13%', '47%', 'secret-branch', '@', '/private/', 'Pro20x'):
+        for forbidden in ('47%', 'secret-branch', '@', '/private/', 'Pro20x'):
             self.assertNotIn(forbidden, text)
         self.event['model'] = dict(display_name='Claude')
         alternate = self.output()
         self.assertIn('47%', alternate)
         self.assertNotIn('82%', alternate)
+        self.assertNotIn('5h剩余', alternate)
         self.assertEqual(len(list(self.root.glob('agy-weekly-*.json'))), 2)
 
     def test_absent_or_disabled_quota_is_not_zero(self):
-        for buckets in ({}, {'gemini-5h':dict(remaining_fraction=.33)},
+        for buckets in ({}, {'gemini-5h':dict(disabled=True, remaining_fraction=.33)},
                         {'3p-weekly':dict(remaining_fraction=.6)},
                         {'gemini-weekly':dict(disabled=True, remaining_fraction=0)}):
             self.event['quota'] = buckets
@@ -68,6 +69,94 @@ class AgYTest(unittest.TestCase):
         self.event['quota'] = {'gemini-weekly':dict(remaining_amount=320)}
         self.assertIn('周剩余 320', self.output())
         self.assertNotIn('320%', self.output())
+
+    def test_single_week_or_short_preserves_real_window(self):
+        self.event['quota'] = {'gemini-weekly': dict(remaining_fraction=.72,
+                                                     reset_in_seconds=259200)}
+        row = self.output().splitlines()[1]
+        self.assertIn('周剩余 ███████░░░ 72%  3天0小时后重置', row)
+        self.assertNotIn('5h剩余', row)
+        self.event['quota'] = {'gemini-5h': dict(remaining_fraction=1, reset_in_seconds=300)}
+        row = self.output().splitlines()[1]
+        self.assertIn('5h剩余 ██████████ 100% 5m重置', row)
+        self.assertNotIn('周剩余', row)
+        self.event['quota']['gemini-5h'] = dict(remaining_amount=0.5)
+        row = self.output().splitlines()[1]
+        self.assertIn('5h剩余 0.5', row)
+        self.assertNotIn('0.5%', row)
+
+    def test_percentages_survive_narrow_layouts(self):
+        for short, week in ((.13, .82), (0, 1), (1, 1), (.003, .995)):
+            self.event['quota']['gemini-5h']['remaining_fraction'] = short
+            self.event['quota']['gemini-weekly']['remaining_fraction'] = week
+            self.event['context_window'].update(used_percentage=100, context_window_size=828400)
+            def pct(value):
+                if 0 < value < .01:
+                    return '<1%'
+                if .99 < value < 1:
+                    return '>99%'
+                return f'{value * 100:.0f}%'
+            for columns in (64, 72, 80, 90, 100, 119, 132, 148, 160, 234, 322):
+                with self.subTest(columns=columns, short=short, week=week):
+                    self.event['terminal_width'] = columns
+                    row = self.output().splitlines()[1]
+                    self.assertIn('上下文', row)
+                    first, second = row.split('5h剩余')[1].split('周剩余')
+                    self.assertIn(pct(short), first)
+                    self.assertIn(pct(week), second)
+                    if columns >= 119:
+                        self.assertRegex(row, r'5h剩余 [█░]{10} .*周剩余 [█░]{10} ')
+                        self.assertEqual(row.count('重置'), 2)
+
+    def test_independent_resets_and_provider_groups(self):
+        stamp = datetime.fromtimestamp(NOW+124*60, timezone.utc).isoformat().replace('+00:00','Z')
+        self.event['quota']['3p-5h'] = dict(remaining_fraction=.64, reset_time=stamp,
+                                           reset_in_seconds=59)
+        for name in ('Claude Sonnet', 'OpenAI GPT', '3p-model', '3P'):
+            self.event['model'] = {'display_name':name}
+            row = self.output().splitlines()[1]
+            self.assertIn('64% 2h04m重置', row)
+            self.assertIn('47%', row)
+            self.assertNotIn('13%', row)
+            self.assertNotIn('82%', row)
+        self.event['model'] = {'id':'3p-claude', 'display_name':'Gemini alias'}
+        self.assertIn('64%', self.output())
+        self.event['model'] = {'id':'gemini-neon'}
+        self.event['quota']['gemini-5h']['disabled'] = True
+        self.assertNotIn('5h剩余', self.output())
+        self.event['quota']['gemini-weekly']['disabled'] = True
+        self.assertIn('周剩余 —', self.output())
+        self.event['model'] = {}
+        self.assertNotIn('64%', self.output())
+
+    def test_invalid_fields_do_not_fabricate_percentages(self):
+        for bad in (None, -1, 1.1, True, '0.42', {}, [], float('nan'), float('inf')):
+            value = dict(remaining_fraction=bad, reset_in_seconds=1300)
+            self.event['quota'] = {'gemini-weekly':value, 'gemini-5h':value}
+            row = self.output().splitlines()[1]
+            self.assertIn('周剩余 —', row)
+            self.assertNotIn('5h剩余', row)
+            self.assertNotIn('0%', row)
+            self.assertNotIn('重置', row)
+        self.event['quota'] = {'gemini-hourly':dict(remaining_fraction=.2),
+                               'gemini-5h':dict(remaining_fraction=0, reset_time='bad')}
+        row = self.output().splitlines()[1]
+        self.assertIn('5h剩余 ░░░░░░░░░░ 0%', row)
+        self.assertNotIn('重置', row)
+
+    def test_short_quota_does_not_trigger_weekly_prediction_or_warning(self):
+        self.cfg['character'] = 'kohaku'
+        self.event['quota'] = {'gemini-5h':dict(remaining_fraction=.02, reset_in_seconds=300)}
+        rendered = self.output()
+        self.assertIn('5h剩余', rendered)
+        self.assertNotIn('周额度', rendered)
+        self.assertFalse(list(self.root.glob('agy-weekly-*.json')))
+        self.event['quota']['gemini-weekly'] = dict(remaining_fraction=.9, reset_in_seconds=86400)
+        self.assertNotIn('周额度见底', self.output())
+        points = json.loads((self.root/'agy-weekly-gemini.json').read_bytes())[1]
+        self.assertAlmostEqual(points[-1][-1], 10.0)
+        self.event['quota']['gemini-weekly']['remaining_fraction'] = .01
+        self.assertIn('周额度见底', self.output(NOW+1))
 
     def test_nulls_and_host_width(self):
         self.event = dict(model=None, agent_state='initializing', context_window=None)

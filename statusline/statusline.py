@@ -522,17 +522,59 @@ def reset_text(seconds):
     return (f"{hours}小时" if hours else "") + f"{minutes}分钟后重置"
 
 
-def weekly(account):
-    for limit in account.get("rate_limits") or []:
-        if not isinstance(limit, dict) or limit.get("limit_id", "codex") != "codex":
+def quota_windows(account):
+    """Codex may return either window in either slot. Keep other rate pools out."""
+    limits = account.get("rate_limits") if isinstance(account, dict) else None
+    found = {}
+    if isinstance(limits, list):
+        for pool in limits:
+            if (not isinstance(pool, dict) or pool.get("limit_id", "codex") != "codex"
+                    or pool.get("disabled")):
+                continue
+            for key in ("primary_limit", "secondary_limit"):
+                w = pool.get(key)
+                if not isinstance(w, dict) or w.get("disabled"):
+                    continue
+                mins = w.get("window_minutes")
+                used = w.get("used_percent")
+                if mins in (300, 10080) and number(used) is not None:
+                    found.setdefault(mins, w)
+    return found.get(300), found.get(10080)
+
+
+def short_reset(seconds):
+    if seconds <= 0:
+        return "待刷新"
+    hours, minutes = divmod(math.ceil(seconds/60), 60)
+    days, hours = divmod(hours, 24)
+    if days:
+        return f"{days}天{hours}时"
+    return (f"{hours}时" if hours else "") + f"{minutes:02}分"
+
+
+def quota_items(short, week, now):
+    """In the absence of a terminal width, put both readings before the countdowns."""
+    dual = short is not None and week is not None
+    groups, resets = [], []
+    for label, key, w in (("5h剩余", "5h", short), ("周剩余", "周", week)):
+        if w is None:
             continue
-        for name in ("primary_limit", "secondary_limit"):
-            w = limit.get(name) or {}
-            if w.get("window_minutes") == 7*24*60 and number(w.get("used_percent")) is not None:
-                return w
+        remaining = max(0, 100 - w["used_percent"])
+        color = RED if remaining < 10 else AMBER if remaining < 25 else MINT
+        items = gauge(label, remaining, color, True, dual)
+        reset = number(w.get("resets_at"))
+        if reset:
+            if dual:
+                resets.append(key + " " + short_reset(reset-now))
+            else:
+                items.append(span(" " + reset_text(reset-now), SUB))
+        groups.append(group(*items))
+    if resets:
+        groups.append(group(span("重置 " + " · ".join(resets), SUB)))
+    return groups or [group(span("额度 ", SUB), span("—", FAINT))]
 
 
-def gauge(label, percentage, color, quota=False):
+def gauge(label, percentage, color, quota=False, small=False):
     pct = min(100, max(0, percentage))
     filled = int(pct/10 + 0.5)
     # Never draw an apparently full bar for a non-full reading.
@@ -540,10 +582,17 @@ def gauge(label, percentage, color, quota=False):
         filled = min(9, max(1, filled))
     solid, empty = ("█", "░") if quota else ("▰", "▱")
     result = [span(label+" ", SUB)]
-    if filled:
-        result.append(span(solid*filled, color))
-    if filled < 10:
-        result.append(span(empty*(10-filled), FAINT))
+    # Five cells still encode ten increments with a half block.
+    if small:
+        count, half = divmod(filled, 2)
+        bar = solid*count + ("▌" if half else "")
+        blanks = 5 - len(bar)
+    else:
+        bar, blanks = solid*filled, 10-filled
+    if bar:
+        result.append(span(bar, color))
+    if blanks:
+        result.append(span(empty*blanks, FAINT))
     label_pct = "<1%" if 0 < pct < 1 else (">99%" if 99 < pct < 100 else f"{pct:.0f}%")
     result.append(span(" "+label_pct, color, True))
     return result
@@ -662,6 +711,7 @@ def build(state, now, use_font=USE_FONT, uri=URI):
         activity.append(group(span("压缩 ", SUB), span(f"×{times}", BLUSH if times else PAPER)))
     name = clean(thread.get("name"), 17)
 
+    short, w = quota_windows(state.get("account"))
     bottom = []
     pct = number(ctx.get("used_percentage"))
     size = number(ctx.get("context_window_size"))
@@ -671,28 +721,23 @@ def build(state, now, use_font=USE_FONT, uri=URI):
     if pct is None and size and used is not None:
         pct = used_percentage(used, size)
     if pct is not None:
-        items = gauge("上下文", pct, MINT if pct < 60 else (AMBER if pct < 85 else RED))
+        items = gauge("上下文", pct, MINT if pct < 60 else (AMBER if pct < 85 else RED),
+                      small=bool(short and w))
         if size:
             items.extend((span(" / ", SUB), span(compact(size), PAPER)))
         bottom.append(group(*items))
     else:
         bottom.append(group(span("上下文 ", SUB), span("— / "+compact(size) if size else "—", PAPER)))
-    w = weekly(state.get("account") or {})
-    left = None
+    bottom.extend(quota_items(short, w, now))
+    # The weekly predictor and its dialogue only consume the weekly window.
+    left = max(0, 100 - w["used_percent"]) if w else None
     if w:
-        left = max(0, 100 - w["used_percent"])
-        items = gauge("周剩余", left, RED if left < 10 else (AMBER if left < 25 else MINT), True)
         reset = number(w.get("resets_at"))
-        if reset:
-            items.append(span(" "+reset_text(reset-now), SUB))
-        bottom.append(group(*items))
         if reset and now < reset <= now + 604800:
             forecast = counter.quota.estimate(w, now)
             risk = forecast and forecast["seconds_left"] is not None
             top.append(group(span("周额度 ", SUB), span(forecast_label(forecast) if forecast else counter.quota.pending_label(),
                                   AMBER if risk else (MINT if forecast else SUB))))
-    else:
-        bottom.append(group(span("周剩余 ", SUB), span("—", FAINT)))
     if inp is not None and out is not None:
         net = max(0, inp-(cached or 0))+out
         bottom.append(group(span("输入 ", SUB), span(compact(inp), SKY),

@@ -91,20 +91,27 @@ def fit(parts, budget):
     return out
 
 
-def quota(data, model, now):
-    """Keep weekly model groups separate. An amount without a maximum is not a percentage."""
-    pools = {k: v for k, v in obj(data.get('quota')).items()
-             if isinstance(k, str) and re.search(r'(^|[-_])week(ly)?$', k.lower())
-             and isinstance(v, dict) and not v.get('disabled')}
-    key = (field(model.get('id')) + ' ' + field(model.get('display_name'))).lower()
-    group = 'gemini' if 'gemini' in key else '3p' if any(w in key for w in
-            ('claude','anthropic','gpt','openai','3p-')) else None
-    chosen = next((k for k in pools if group and k.lower().startswith(group)), None)
-    if not chosen and len(pools) == 1:
-        k = next(iter(pools))
-        if not group or not k.lower().startswith(('gemini', '3p')):
-            chosen = k
-    bucket = pools.get(chosen, {})
+def quota(data, model, now, window='weekly'):
+    """Choose this model's bucket. Never borrow a different model's quota."""
+    group = None
+    for key in (field(model.get('id')), field(model.get('display_name'))):
+        key = key.lower()
+        if 'gemini' in key:
+            group = 'gemini'
+            break
+        if any(word in key for word in ('claude', 'anthropic', 'gpt', 'openai', '3p')):
+            group = '3p'
+            break
+    pools = obj(data.get('quota'))
+    suffixes = ('weekly', 'week') if window == 'weekly' else ('5h',)
+    names = {k.lower().replace('_', '-'): k for k in pools if isinstance(k, str)}
+    # An unprefixed bucket applies to the account. A disabled or invalid
+    # model-specific bucket must not silently fall back to another pool.
+    candidates = [group + '-' + suffix for suffix in suffixes] if group else []
+    chosen = next((names[k] for k in (*candidates, *suffixes) if k in names), None)
+    bucket = pools.get(chosen)
+    if not isinstance(bucket, dict) or bucket.get('disabled'):
+        return None, None, None, None
     frac = num(bucket.get('remaining_fraction'))
     left = frac * 100 if frac is not None and frac <= 1 else None
     reset = None
@@ -168,6 +175,63 @@ def line(label, value, color=SKY):
     return paint(label + ' ', SUB) + paint(value, color, True)
 
 
+def quota_meter(label, left, amount):
+    if left is not None:
+        return meter(label, left, True)
+    # An amount without a maximum is not a percentage. Avoid truncating
+    # fractional credits to zero in the ordinary token formatter.
+    credits = f'{amount:.6g}' if amount < 1000 and amount % 1 else compact(amount)
+    value = line(label, credits, MINT)
+    return value, value
+
+
+def short_reset(reset, now):
+    if reset is None:
+        return ''
+    minutes = math.ceil((reset-now)/60)
+    if minutes <= 0:
+        return paint(' 待刷新', SUB)
+    hours, mins = divmod(minutes, 60)
+    if hours >= 24:
+        days, hours = divmod(hours, 24)
+        label = f'{days}d{hours:02d}h'
+    else:
+        label = f'{hours}h{mins:02d}m' if hours else f'{mins}m'
+    return paint(' ' + label + '重置', SUB)
+
+
+def resource_fields(ctx, cap, short, weekly, now):
+    """Fit the whole block first so a bar or countdown never displaces a quota."""
+    full, brief = ctx if isinstance(ctx, tuple) else (ctx, ctx)
+    _, left, amount, reset = weekly
+    _, five, credits, deadline = short
+    if five is None and credits is None:
+        # Preserve the established weekly-only layout.
+        fields = [(full + cap, brief + cap)]
+        if left is None and amount is None:
+            return fields + [paint('周剩余 —', SUB)]
+        fields.append(quota_meter('周剩余', left, amount))
+        if reset is not None:
+            fields.append(paint(UI['reset_text'](reset-now), SUB))
+        return fields
+
+    pair = [(quota_meter('5h剩余', five, credits), short_reset(deadline, now))]
+    if left is not None or amount is not None:
+        pair.append((quota_meter('周剩余', left, amount), short_reset(reset, now)))
+
+    def block(context, bars=True, times=True):
+        cells = [context] if context else []
+        for (bar, value), when in pair:
+            cells.append((bar if bars else value) + (when if times else ''))
+        return '  '.join(cells)
+
+    # Remove bars and countdowns before dropping a quota percentage.
+    choices = (block(full + cap), block(brief + cap),
+               block(brief + cap, bars=False), block(brief + cap, bars=False, times=False),
+               block(brief, bars=False, times=False), block('', bars=False, times=False))
+    return [choices]
+
+
 def render(data, settings, now, folder):
     stats = CLOCK['sample'](data, settings, now, folder)
     focus = stats.get('focus')
@@ -192,7 +256,9 @@ def render(data, settings, now, folder):
         pct = 100 - context['remaining_percentage']
     if pct is not None and not 0 <= pct <= 100:
         pct = None
-    bucket, left, amount, reset = quota(data, model, now)
+    weekly = quota(data, model, now)
+    short = quota(data, model, now, '5h')
+    bucket, left, _, reset = weekly
     raw_state = field(data.get('agent_state'))
     state, status, color = STATES.get(raw_state, ('ready', '就绪', MINT))
     if data.get('tool_confirmation_pending'):
@@ -223,22 +289,11 @@ def render(data, settings, now, folder):
     top.append((role + ' ' + words, role))
     if where not in top:
         top.append(where)
-    bottom = []
-    ctx = meter('上下文', pct)
+    cap = ''
     if size:
         size_text = f"{int(size)//1048576}M" if size % 1048576 == 0 else compact(size)
         cap = paint(' / ', SUB) + paint(size_text, PAPER, True)
-        bottom.append(tuple(x+cap for x in (ctx if isinstance(ctx,tuple) else (ctx,))))
-    else:
-        bottom.append(ctx)
-    if left is not None:
-        bottom.append(meter('周剩余', left, True))
-    elif amount is not None:
-        bottom.append(line('周剩余', compact(amount), MINT))
-    else:
-        bottom.append(paint('周剩余 —', SUB))
-    if reset and (left is not None or amount is not None):
-        bottom.append(paint(UI['reset_text'](reset-now), SUB))
+    bottom = resource_fields(meter('上下文', pct), cap, short, weekly, now)
     inp, out = num(context.get('total_input_tokens')), num(context.get('total_output_tokens'))
     if inp is not None:
         bottom.append(line('输入', compact(inp)))

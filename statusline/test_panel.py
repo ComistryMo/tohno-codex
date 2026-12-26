@@ -41,6 +41,15 @@ class Layout(unittest.TestCase):
             for mode in ['idle','focus','rest']:
                 for url in M['RESOURCES'].values():
                     self.show(mode,hd,uri=url)
+    def test_both_limits_in_full_layout(self):
+        pool=self.s['account']['rate_limits'][0]
+        pool['secondary_limit']=dict(window_minutes=300,used_percent=45,resets_at=1798274500)
+        for hd in (True,False):
+            for url in M['RESOURCES'].values():
+                left,_=self.show('focus',hd,uri=url)
+                self.assertIn('5h剩余',left)
+                self.assertIn('周剩余',left)
+
     def test_clock_and_actions(self):
         l,r=self.show()
         for word in ['午后','专注 02:55','今日 7 轮','本会话今日净用 1.37M','7日','上下文余 158K','工具 144','新助手 3','补丁 15']:

@@ -17,7 +17,9 @@ python3 install.py
 codex
 ```
 
-Use `/statusline` to switch between rotation, task-dependent expressions and fixed characters. The CLI displays model and workspace information, context, weekly quota and reset time, tokens, task progress and speed when available. A 25-minute focus period starts automatically, followed by a 5-minute break with a reminder in the status line. A polling gap over 90 seconds restarts the focus interval. No desktop process is installed.
+Use `/statusline` to switch between rotation, task-dependent expressions and fixed characters. The CLI displays model and workspace information, context, 5-hour and weekly quotas with independent reset times, tokens, task progress and speed when available. A 25-minute focus period starts automatically, followed by a 5-minute break with a reminder in the status line. A polling gap over 90 seconds restarts the focus interval. No desktop process is installed.
+
+Quotas are detected automatically from the CLI data. Accounts with a single window show just that window. The weekly forecast never uses the 5-hour readings, and editing your plan label does not change which windows appear.
 
 ![Universal character mode](preview/text.png)
 
@@ -37,7 +39,7 @@ python3 install_agy.py --uninstall
 
 Use `--character` with `house`, `hisui`, `blush`, `akiha`, `soft`, `kohaku` or one of Kohaku's nine poses. The installer changes only the top-level `statusLine` in `~/.gemini/antigravity-cli/settings.json`. Use `--agy-home` to override the location. Runtime files, settings and backups live in `statuslines/tohno/` under that directory. Keep backups private.
 
-The CLI runs a short-lived command on state updates. Idle portraits and timers can pause between updates. An independent 25/5 clock restarts after a five-minute gap. Use `--no-focus` to turn it off, or `--focus-file PATH` to follow a compatible external focus-state file. The installer does not change the Codex provider or install any background process. Only numeric readings and truncated session ID hashes are cached. The command ignores the email and transcript path. Weekly quota readings are separated by model group. Speeds and usage deltas are estimates from observed updates.
+The CLI runs a short-lived command on state updates. Idle portraits and timers can pause between updates. An independent 25/5 clock restarts after a five-minute gap. Use `--no-focus` to turn it off, or `--focus-file PATH` to follow a compatible external focus-state file. The installer does not change the Codex provider or install any background process. Only numeric readings and truncated session ID hashes are cached. The command ignores the email and transcript path. Both 5-hour and weekly quotas follow the active model group. Narrow terminals prioritize the remaining percentages. Speeds and usage deltas are estimates from observed updates.
 
 ## Optional color font
 

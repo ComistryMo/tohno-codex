@@ -41,15 +41,65 @@ class StatuslineTests(unittest.TestCase):
             self.assertIn(part,text)
         self.assertNotIn("5h",text)
         self.assertNotIn("Git",text)
-    def test_weekly_secondary_only(self):
+    def test_dual_or_short_only(self):
         s=sample()
         l=s["account"]["rate_limits"][0]
         l["secondary_limit"]=l["primary_limit"]
         l["primary_limit"]={"window_minutes":300,"used_percent":3}
         self.assertIn("80%",flat(M["render"](s)))
-        self.assertNotIn("97%",flat(M["render"](s)))
+        self.assertIn("97%",flat(M["render"](s)))
         del l["secondary_limit"]
-        self.assertIn("周剩余 —", flat(M["render"](s)))
+        text=flat(M["render"](s))
+        self.assertIn("5h剩余",text)
+        self.assertIn("97%",text)
+        self.assertNotIn("周剩余",text)
+        self.assertNotIn("周额度",text)
+    def test_dual_timers_do_not_pollute_forecast(self):
+        now=1000000
+        short=dict(window_minutes=300, used_percent=97, resets_at=now+3660)
+        week=dict(window_minutes=10080, used_percent=29, resets_at=now+302400)
+        calls=[]
+        counter=M["meter"]("example")
+        counter.quota.estimate=lambda w,t:calls.append((w,t))
+        for a,b in [(short,week),(week,short),(None,short),(short,None)]:
+            s=sample()
+            s["account"]["rate_limits"]=[dict(limit_id="other",primary_limit=dict(short,used_percent=88)),
+                dict(limit_id="codex",primary_limit=a,secondary_limit=b)]
+            v=M["build"](s,now,True,M["ACTIVITY_URI"])
+            out=flat(v["children"][1]["children"][1])
+            self.assertIn("5h剩余",out)
+            self.assertIn("3%",out)
+            self.assertNotIn("12%",out)
+            self.assertNotIn("周额度见底",flat(v))
+            if week in (a,b):
+                self.assertIn("71%",out)
+                self.assertIn("重置 5h 1时01分 · 周 3天12时",out)
+                self.assertLess(out.index("71%"),out.index("重置"))
+            else:
+                self.assertIn("1小时1分钟后重置",out)
+                self.assertNotIn("周额度",flat(v))
+        self.assertEqual(calls,[(week,now),(week,now)])
+
+    def test_fractional_and_missing_limits(self):
+        sample_data=sample()
+        limit=sample_data["account"]["rate_limits"][0]
+        short=dict(window_minutes=300,used_percent=0)
+        def show(window):
+            limit["secondary_limit"]=window
+            return flat(M["build"](sample_data,1000000)["children"][1]["children"][1])
+        for invalid in (None,{},True,dict(short,disabled=True),dict(short,window_minutes=60),
+                        dict(short,used_percent=True),dict(short,used_percent=-1),
+                        dict(short,used_percent=float("inf")),dict(short,used_percent=None)):
+            text=show(invalid)
+            self.assertNotIn("5h",text)
+            self.assertIn("周剩余",text)
+        for value,expected in [(0,"100%"),(100,"0%"),(101.2,"0%"),(.5,">99%"),(99.8,"<1%")]:
+            text=show(dict(short,used_percent=value))
+            self.assertIn(expected,text.split("周剩余")[0])
+            self.assertNotIn("重置 5h",text)
+        self.assertIn("5h 待刷新",show(dict(short,resets_at=999999)))
+        self.assertEqual(M["quota_windows"]({"rate_limits":None}),(None,None))
+
     def test_thresholds_and_expiry(self):
         s=sample()
         for pct,key in ((0,"MINT"),(59,"MINT"),(60,"AMBER"),(85,"RED"),(100,"RED")):
